@@ -10,6 +10,14 @@ This is an Extension for Forge [Classic](https://github.com/Haoming02/sd-webui-f
 - add `(foo:-1.0)` in the `positive prompt` to **remove** a concept
 - add `(bar:-1.0)` in the `negative prompt` to **enforce** a concept
 
+## Notes for Neo
+
+- This fork reinitializes NegPiP at `before_hr()` when the active model type changes between the first pass and hires pass.
+- This is intended to support workflows such as `Anima -> SDXL hires.fix` on Forge Neo without keeping the Anima patch active for the hires pass.
+- In the specific `Anima -> SDXL hires.fix` path, simple round-bracket weight syntax is clamped to `±1.3` before hires reinitialization.
+  - Example: `(foo:1.8)` becomes `(foo:1.3)`, `(foo:-1.8)` becomes `(foo:-1.3)`
+  - Only simple round-bracket weight syntax is affected. Tags such as `<lora:foo:1.8>` are ignored.
+
 ## Examples
 
 <table>
