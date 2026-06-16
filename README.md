@@ -18,6 +18,14 @@ This is an Extension for Forge [Classic](https://github.com/Haoming02/sd-webui-f
   - Example: `(foo:1.8)` becomes `(foo:1.3)`, `(foo:-1.8)` becomes `(foo:-1.3)`
   - Only simple round-bracket weight syntax is affected. Tags such as `<lora:foo:1.8>` are ignored.
 
+## Neo向けメモ
+
+- この fork では、first pass と hires pass の間で使用モデルの種類が変わった場合、`before_hr()` で NegPiP を再初期化します。
+- これは Forge Neo での `Anima -> SDXL hires.fix` のような構成を想定したもので、hires pass で Anima 用パッチを引きずらないようにするための処理です。
+- `Anima -> SDXL hires.fix` の場合に限り、hires 再初期化の前に、単純な丸括弧の重み構文を `±1.3` に clamp します。
+  - 例: `(foo:1.8)` は `(foo:1.3)` に、`(foo:-1.8)` は `(foo:-1.3)` になります
+  - 対象は単純な丸括弧の重み構文のみです。`<lora:foo:1.8>` のようなタグは変更しません。
+
 ## Examples
 
 <table>
