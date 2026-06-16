@@ -31,6 +31,7 @@ def _verify_ext(p: " StableDiffusionProcessing"):
 
 class NegPiP(scripts.Script):
     _patched: list[bool] = [False, False]
+    _ROUND_WEIGHT_PARSE = re.compile(r"\(\s*([^()\n]+?)\s*:\s*([+-]?\d*\.?\d+)\s*\)")
 
     def __init__(self):
         self.active: bool = False
@@ -60,7 +61,45 @@ class NegPiP(scripts.Script):
 
         on_cfg_denoiser(self.denoiser_callback)
 
-    def reset(self):
+    def _current_mode_signature(self, p: "StableDiffusionProcessing") -> tuple[str, bool]:
+        if IS_NEO and not p.sd_model.is_webui_legacy_model():
+            if type(p.sd_model).__name__ == "Anima":
+                return ("anima", False)
+
+        return ("sd", p.sd_model.is_sdxl)
+
+    def _debug_context(self, p: "StableDiffusionProcessing") -> str:
+        checkpoint = getattr(getattr(p.sd_model, "sd_checkpoint_info", None), "name_for_extra", None)
+        hr_checkpoint = getattr(p, "hr_checkpoint_name", None)
+        model_name = type(p.sd_model).__name__
+        return (
+            f"model={model_name}, checkpoint={checkpoint}, "
+            f"hr_checkpoint={hr_checkpoint}, is_hr={self.is_hr}"
+        )
+
+    @classmethod
+    def _clamp_round_weight_match(cls, match: re.Match[str]) -> str:
+        text = match.group(1).strip()
+        weight = float(match.group(2))
+        clamped = max(-1.3, min(1.3, weight))
+        if clamped == weight:
+            return match.group(0)
+        return f"({text}:{clamped:.1f})"
+
+    @classmethod
+    def _clamp_round_prompt_weights(cls, prompts):
+        if isinstance(prompts, list):
+            updated = [cls._ROUND_WEIGHT_PARSE.sub(cls._clamp_round_weight_match, prompt) for prompt in prompts]
+            changed = sum(1 for before, after in zip(prompts, updated) if before != after)
+            return updated, changed
+
+        if isinstance(prompts, str):
+            updated = cls._ROUND_WEIGHT_PARSE.sub(cls._clamp_round_weight_match, prompts)
+            return updated, int(updated != prompts)
+
+        return prompts, 0
+
+    def _clear_runtime_state(self):
         self.active = False
 
         self.is_xl = False
@@ -79,37 +118,18 @@ class NegPiP(scripts.Script):
         self.unconds_all = None
         self.hr_unconds_all = None
 
+    def _unpatch_all(self):
         patch_sd_negpip(None, NegPiP, unpatch=True)
         patch_anima_negpip(NegPiP, unpatch=True)
 
-    def title(self):
-        return "NegPiP"
+    def _enable_anima(self, p: "StableDiffusionProcessing"):
+        self.is_anima = True
+        patch_anima_negpip(NegPiP)
+        reset_prompt_cache(p)
+        p.extra_generation_params["NegPiP"] = True
+        self.active = True
 
-    def show(self, is_img2img):
-        return scripts.AlwaysVisible
-
-    def ui(self, is_img2img):
-        return None
-
-    def process_batch(self, p: "StableDiffusionProcessing", *args, **kwargs):
-        self.reset()
-
-        if not any_negative(p):
-            return
-
-        if not _verify_ext(p):
-            print("NegPiP Disabled")
-            return
-
-        if IS_NEO and not p.sd_model.is_webui_legacy_model():
-            self.is_anima = type(p.sd_model).__name__ == "Anima"
-            if self.is_anima:
-                patch_anima_negpip(NegPiP)
-                reset_prompt_cache(p)
-                p.extra_generation_params["NegPiP"] = True
-                self.active = True
-            return
-
+    def _enable_sd(self, p: "StableDiffusionProcessing"):
         self.is_xl = p.sd_model.is_sdxl
         self.batch_size = p.batch_size
         self.has_hr_p, self.has_hr_n = hr_dealer(p)
@@ -147,8 +167,15 @@ class NegPiP(scripts.Script):
         def calcChunks(a: int, b: int) -> int:
             return a // b if a % b == 0 else a // b + 1
 
-        self.c_len = calcChunks(self.tokenizer(p.prompts[0])[1], 75)
-        self.uc_len = calcChunks(self.tokenizer(p.negative_prompts[0])[1], 75)
+        positive_prompt = p.hr_prompts[0] if self.is_hr and self.has_hr_p else p.prompts[0]
+        negative_prompt = (
+            p.hr_negative_prompts[0]
+            if self.is_hr and self.has_hr_n
+            else p.negative_prompts[0]
+        )
+
+        self.c_len = calcChunks(self.tokenizer(positive_prompt)[1], 75)
+        self.uc_len = calcChunks(self.tokenizer(negative_prompt)[1], 75)
 
         patch_sd_negpip(self, NegPiP)
         reset_prompt_cache(p)
@@ -160,11 +187,105 @@ class NegPiP(scripts.Script):
         if len(self.unconds_all[0][0][1]) > 0:
             print(f"NegPiP Enable (Negative: {self.unconds_all[0][0][1][0][1]})")
 
+    def _configure_for_current_model(
+        self,
+        p: "StableDiffusionProcessing",
+        *,
+        entering_hr: bool = False,
+    ):
+        self._clear_runtime_state()
+        self.is_hr = entering_hr
+        self._unpatch_all()
+
+        if self._current_mode_signature(p)[0] == "anima":
+            self._enable_anima(p)
+        else:
+            self._enable_sd(p)
+
+    def reset(self):
+        self._clear_runtime_state()
+        self._unpatch_all()
+
+    def title(self):
+        return "NegPiP"
+
+    def show(self, is_img2img):
+        return scripts.AlwaysVisible
+
+    def ui(self, is_img2img):
+        return []
+
+    def process_batch(
+        self,
+        p: "StableDiffusionProcessing",
+        *args,
+        **kwargs,
+    ):
+        self.reset()
+
+        if not any_negative(p):
+            return
+
+        if not _verify_ext(p):
+            print("NegPiP Disabled")
+            return
+
+        print(
+            f"NegPiP process_batch: mode={self._current_mode_signature(p)[0]} | "
+            f"{self._debug_context(p)}"
+        )
+        self._configure_for_current_model(p)
+
     def postprocess(self, *args, **kwargs):
         self.reset()
 
-    def before_hr(self, *args, **kwargs):
+    def before_hr(self, p, *args):
         self.is_hr = True
+
+        if not self.active:
+            print(f"NegPiP before_hr skipped: inactive | {self._debug_context(p)}")
+            return
+
+        current_mode = self._current_mode_signature(p)
+        active_mode = ("anima", False) if self.is_anima else ("sd", self.is_xl)
+
+        print(
+            "NegPiP before_hr: "
+            f"active_mode={active_mode[0]}, current_mode={current_mode[0]} | "
+            f"{self._debug_context(p)}"
+        )
+
+        if current_mode == active_mode:
+            return
+
+        if active_mode == ("anima", False) and current_mode == ("sd", True):
+            total_changed = 0
+            for attr_name in ("hr_prompts", "hr_negative_prompts", "all_hr_prompts", "all_hr_negative_prompts"):
+                prompts = getattr(p, attr_name, None)
+                updated, changed = self._clamp_round_prompt_weights(prompts)
+                if changed > 0:
+                    setattr(p, attr_name, updated)
+                    total_changed += changed
+
+            if total_changed > 0:
+                print(
+                    "NegPiP Clamp hires round weights for anima -> SDXL "
+                    f"(updated: {total_changed})"
+                )
+
+        print(
+            "NegPiP Reinitialize for hires "
+            f"({active_mode[0]} -> {current_mode[0]})"
+        )
+        self._configure_for_current_model(p, entering_hr=True)
+
+        # Work around the hires callback order by rebuilding hr conds after
+        # NegPiP has stripped negative-weight syntax from the hr prompts.
+        if not self.is_anima and hasattr(p, "calculate_hr_conds"):
+            p.hr_c = None
+            p.hr_uc = None
+            p.calculate_hr_conds()
+            print("NegPiP Rebuild hires conds after mode switch")
 
     def denoiser_callback(self, params: CFGDenoiserParams):
         if (not self.active) or self.is_anima:

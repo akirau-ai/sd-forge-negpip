@@ -44,6 +44,9 @@ def _hook_get_learned_conditioning(model: "AnimaEngine", remove: bool):
             del model.orig_forward
         return
 
+    if getattr(model.get_learned_conditioning, "_negpip", False):
+        return
+
     model.orig_forward = model.get_learned_conditioning
 
     engine: "AnimaTextProcessingEngine" = model.text_processing_engine_anima
@@ -87,6 +90,7 @@ def _hook_get_learned_conditioning(model: "AnimaEngine", remove: bool):
             "c_negpip_mask": torch.stack(negpip_mask, dim=0),
         }
 
+    negpip_learned_conditioning._negpip = True
     model.get_learned_conditioning = negpip_learned_conditioning
 
 
@@ -124,6 +128,9 @@ def _hook_dit_forward(dit: "Anima", remove: bool):
             if getattr(dit.forward, "_negpip", False):
                 dit.forward = dit.orig_forward
             del dit.orig_forward
+        return
+
+    if getattr(dit.forward, "_negpip", False):
         return
 
     dit.orig_forward = dit.forward
@@ -164,6 +171,9 @@ def _hook_forwards(remove: bool):
             if getattr(SelfCrossAttention.forward, "_negpip", False):
                 SelfCrossAttention.forward = SelfCrossAttention.negpip_orig_forward
             del SelfCrossAttention.negpip_orig_forward
+        return
+
+    if getattr(SelfCrossAttention.forward, "_negpip", False):
         return
 
     SelfCrossAttention.negpip_orig_forward = SelfCrossAttention.forward
@@ -223,6 +233,9 @@ def _hook_compile_conditions(remove: bool):
             del condition.orig_forward
         return
 
+    if getattr(condition.compile_conditions, "_negpip", False):
+        return
+
     condition.orig_forward = condition.compile_conditions
 
     @wraps(condition.orig_forward)
@@ -241,5 +254,6 @@ def _hook_compile_conditions(remove: bool):
 
         return condition.orig_forward(cond)
 
+    compile_conditions._negpip = True
     condition.compile_conditions = compile_conditions
     sampling_function.compile_conditions = compile_conditions

@@ -57,6 +57,9 @@ def _hook_forward(cls: "NegPiP", module: "CrossAttention", remove: bool):
             del module.orig_forward
         return
 
+    if getattr(module.forward, "_negpip", False):
+        return
+
     counter = Counter(cls.is_xl)
 
     module.orig_forward = module.forward
@@ -118,6 +121,7 @@ def _hook_forward(cls: "NegPiP", module: "CrossAttention", remove: bool):
             cls.uc_tokens[0] if len(cls.unconds) > 0 else None,
         )
 
+    forward._negpip = True
     module.forward = forward
 
 
