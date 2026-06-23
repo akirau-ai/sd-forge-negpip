@@ -327,9 +327,10 @@ class NegPiP(scripts.Script):
             self.unconds = unconds_list
             self.uc_tokens = uc_tokens_list
 
-    @staticmethod
     def _getScheduledNegPip(
-        prompts: list[str], steps: list[int]
+        self,
+        prompts: list[str],
+        steps: list[int],
     ) -> list[list[tuple[int, list[tuple[str, float]]]]]:
         """extract the prompts with negative weights"""
 
