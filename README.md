@@ -17,6 +17,7 @@ This is an Extension for Forge [Classic](https://github.com/Haoming02/sd-webui-f
 - In the specific `Anima -> SDXL hires.fix` path, simple round-bracket weight syntax is clamped to `±1.3` before hires reinitialization.
   - Example: `(foo:1.8)` becomes `(foo:1.3)`, `(foo:-1.8)` becomes `(foo:-1.3)`
   - Only simple round-bracket weight syntax is affected. Tags such as `<lora:foo:1.8>` are ignored.
+- On Forge Neo, JPEG metadata is corrected immediately before saving so that the regular Prompt / Negative prompt entries use the finalized per-image prompts. This does not modify the prompts used for generation.
 
 ## Neo向けメモ
 
@@ -25,6 +26,7 @@ This is an Extension for Forge [Classic](https://github.com/Haoming02/sd-webui-f
 - `Anima -> SDXL hires.fix` の場合に限り、hires 再初期化の前に、単純な丸括弧の重み構文を `±1.3` に clamp します。
   - 例: `(foo:1.8)` は `(foo:1.3)` に、`(foo:-1.8)` は `(foo:-1.3)` になります
   - 対象は単純な丸括弧の重み構文のみです。`<lora:foo:1.8>` のようなタグは変更しません。
+- Forge Neoでは、JPEG保存直前にメタデータを補正し、通常のPrompt / Negative promptへ画像ごとの確定済みプロンプトを記録します。生成に使うプロンプト自体は変更しません。
 
 ## Examples
 

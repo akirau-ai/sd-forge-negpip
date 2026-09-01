@@ -7,16 +7,22 @@ if TYPE_CHECKING:
 import torch
 from lib_negpip import IS_NEO, INCOMPATIBLE_EXTENSIONS
 from lib_negpip.anima import patch_anima_negpip
+from lib_negpip.infotext import correct_jpeg_infotext
 from lib_negpip.sd import patch_sd_negpip
 from lib_negpip.utils import NEG_PATTERN, any_negative, hr_dealer, reset_prompt_cache
 
-from modules import scripts
+from modules import scripts, shared
 from modules.prompt_parser import (
     SdConditioning,
     get_learned_conditioning,
     get_learned_conditioning_prompt_schedules,
 )
-from modules.script_callbacks import CFGDenoiserParams, on_cfg_denoiser
+from modules.script_callbacks import (
+    CFGDenoiserParams,
+    ImageSaveParams,
+    on_before_image_saved,
+    on_cfg_denoiser,
+)
 
 
 def _verify_ext(p: " StableDiffusionProcessing"):
@@ -60,6 +66,7 @@ class NegPiP(scripts.Script):
         self.hr_unconds_all: list[list[tuple[int, list[tuple[torch.Tensor, int]]]]]
 
         on_cfg_denoiser(self.denoiser_callback)
+        on_before_image_saved(self.before_image_saved)
 
     def _current_mode_signature(self, p: "StableDiffusionProcessing") -> tuple[str, bool]:
         if IS_NEO and not p.sd_model.is_webui_legacy_model():
@@ -76,6 +83,9 @@ class NegPiP(scripts.Script):
             f"model={model_name}, checkpoint={checkpoint}, "
             f"hr_checkpoint={hr_checkpoint}, is_hr={self.is_hr}"
         )
+
+    def _current_checkpoint_signature(self, p: "StableDiffusionProcessing") -> str | None:
+        return getattr(getattr(p.sd_model, "sd_checkpoint_info", None), "filename", None)
 
     @classmethod
     def _clamp_round_weight_match(cls, match: re.Match[str]) -> str:
@@ -105,6 +115,8 @@ class NegPiP(scripts.Script):
         self.is_xl = False
         self.is_anima = False
         self.is_hr = False
+        self.active_checkpoint_signature = None
+        self.active_processing = None
 
         self.tokenizer = None
 
@@ -202,6 +214,9 @@ class NegPiP(scripts.Script):
         else:
             self._enable_sd(p)
 
+        self.active_checkpoint_signature = self._current_checkpoint_signature(p)
+        self.active_processing = p
+
     def reset(self):
         self._clear_runtime_state()
         self._unpatch_all()
@@ -239,6 +254,15 @@ class NegPiP(scripts.Script):
     def postprocess(self, *args, **kwargs):
         self.reset()
 
+    def before_image_saved(self, params: ImageSaveParams):
+        if not IS_NEO or not self.active or params.p is not self.active_processing:
+            return
+        correct_jpeg_infotext(
+            params,
+            self.active_processing,
+            save_prompt_comments=shared.opts.save_prompt_comments,
+        )
+
     def before_hr(self, p, *args):
         self.is_hr = True
 
@@ -248,6 +272,8 @@ class NegPiP(scripts.Script):
 
         current_mode = self._current_mode_signature(p)
         active_mode = ("anima", False) if self.is_anima else ("sd", self.is_xl)
+        current_checkpoint = self._current_checkpoint_signature(p)
+        checkpoint_changed = current_checkpoint != self.active_checkpoint_signature
 
         print(
             "NegPiP before_hr: "
@@ -255,7 +281,7 @@ class NegPiP(scripts.Script):
             f"{self._debug_context(p)}"
         )
 
-        if current_mode == active_mode:
+        if current_mode == active_mode and not checkpoint_changed:
             return
 
         if active_mode == ("anima", False) and current_mode == ("sd", True):
@@ -275,17 +301,18 @@ class NegPiP(scripts.Script):
 
         print(
             "NegPiP Reinitialize for hires "
-            f"({active_mode[0]} -> {current_mode[0]})"
+            f"({active_mode[0]} -> {current_mode[0]}, "
+            f"checkpoint_changed={checkpoint_changed})"
         )
         self._configure_for_current_model(p, entering_hr=True)
 
         # Work around the hires callback order by rebuilding hr conds after
-        # NegPiP has stripped negative-weight syntax from the hr prompts.
-        if not self.is_anima and hasattr(p, "calculate_hr_conds"):
+        # NegPiP has (re)configured the active hires model.
+        if hasattr(p, "calculate_hr_conds"):
             p.hr_c = None
             p.hr_uc = None
             p.calculate_hr_conds()
-            print("NegPiP Rebuild hires conds after mode switch")
+            print("NegPiP Rebuild hires conds after reinitialize")
 
     def denoiser_callback(self, params: CFGDenoiserParams):
         if (not self.active) or self.is_anima:
